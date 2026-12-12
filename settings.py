@@ -1,3 +1,7 @@
+import os
+import sys
+import pygame
+
 import pygame
 
 # --- Размеры окна, верхней панели и сетки ---
@@ -82,5 +86,10 @@ KEY_DIRECTIONS = {
     pygame.K_d: (1, 0),
 }
 
-# --- Файлы данных ---
-DB_FILE = "leaderboard.db"
+# --- Файлы данных (сохраняем БД всегда рядом с .exe или main.py) ---
+if getattr(sys, 'frozen', False):
+    BASE_DIR = os.path.dirname(sys.executable)
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+DB_FILE = os.path.join(BASE_DIR, "leaderboard.db")
