@@ -13,6 +13,11 @@ from database import LeaderboardDB
 from assets import AssetManager
 from bot import SnakeBot
 
+# Возможные состояния игры
+STATE_MENU = "MENU"
+STATE_PLAYING = "PLAYING"
+STATE_PAUSED = "PAUSED"
+STATE_GAME_OVER = "GAME_OVER"
 
 class Game:
     def __init__(self):
@@ -35,19 +40,18 @@ class Game:
         self.selected_index = 1
         self.current_diff = DIFFICULTIES["medium"]
 
+        self.state = STATE_MENU
+        self.is_bot_mode = False
+        self.theme = "dark"
+
         self.score = 0
         self.apples_eaten = 0
         self.high_score = self.db.get_best_score()
         self.top_scores = self.db.get_top_scores(limit=5)
 
-        self.in_menu = True
-        self.game_over = False
-        self.paused = False
-        self.is_bot_mode = False
         self.pause_start_time = 0
         self.player_name = ""
         self.score_saved = False
-        self.theme = "dark"
 
     def refresh_leaderboard(self):
         self.high_score = self.db.get_best_score()
@@ -77,93 +81,104 @@ class Game:
         self.obstacles.generate(self.snake.body, self.current_diff["obstacles"])
         self.bonus_food.clear()
         self.food.spawn(self.get_occupied_cells())
+
         self.score = 0
         self.apples_eaten = 0
-        self.game_over = False
-        self.paused = False
-        self.in_menu = False
         self.score_saved = False
+        self.state = STATE_PLAYING
 
     def toggle_pause(self):
-        self.paused = not self.paused
-        if self.paused:
+        if self.state == STATE_PLAYING:
+            self.state = STATE_PAUSED
             self.pause_start_time = pygame.time.get_ticks()
-        elif self.bonus_food.active:
-            self.bonus_food.spawn_time += pygame.time.get_ticks() - self.pause_start_time
+        elif self.state == STATE_PAUSED:
+            self.state = STATE_PLAYING
+            if self.bonus_food.active:
+                self.bonus_food.spawn_time += pygame.time.get_ticks() - self.pause_start_time
 
     def exit_to_menu(self):
         self.sounds.play("select")
-        self.paused = False
-        self.game_over = False
         self.bonus_food.clear()
         self.refresh_leaderboard()
-        self.in_menu = True
+        self.state = STATE_MENU
+
+    # --- Обработка ввода по состояниям ---
 
     def handle_events(self):
-        can_change_direction = True
+        can_turn = True
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
 
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if (self.in_menu or self.paused) and self.ui.bulb_rect.collidepoint(event.pos):
+                if self.state in (STATE_MENU, STATE_PAUSED) and self.ui.bulb_rect.collidepoint(event.pos):
                     self.theme = "light" if self.theme == "dark" else "dark"
                     self.sounds.play("select")
 
-            if event.type == pygame.KEYDOWN:
-                if self.in_menu:
-                    total = len(self.difficulty_keys) + 1
-                    if event.key in (pygame.K_UP, pygame.K_w):
-                        self.selected_index = (self.selected_index - 1) % total
-                        self.sounds.play("select")
-                    elif event.key in (pygame.K_DOWN, pygame.K_s):
-                        self.selected_index = (self.selected_index + 1) % total
-                        self.sounds.play("select")
-                    elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                        if self.selected_index < len(self.difficulty_keys):
-                            self.start_game(self.difficulty_keys[self.selected_index], is_bot=False)
-                        else:
-                            self.start_game("hard", is_bot=True)
-                    elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
-                        idx = event.key - pygame.K_1
-                        self.selected_index = idx
-                        self.start_game(self.difficulty_keys[idx], is_bot=False)
-                    elif event.key == pygame.K_4:
-                        self.selected_index = 3
-                        self.start_game("hard", is_bot=True)
-
-                elif self.game_over:
-                    if self.score > 0 and not self.score_saved and not self.is_bot_mode:
-                        if event.key == pygame.K_RETURN:
-                            self.db.add_record(self.player_name, self.score, self.current_diff["name"])
-                            self.score_saved = True
-                            self.refresh_leaderboard()
-                            self.sounds.play("bonus")
-                        elif event.key == pygame.K_ESCAPE:
-                            self.score_saved = True
-                        elif event.key == pygame.K_BACKSPACE:
-                            self.player_name = self.player_name[:-1]
-                        elif len(self.player_name) < 15 and event.unicode.isprintable() and event.unicode != " ":
-                            self.player_name += event.unicode
-                    else:
-                        if event.key == pygame.K_r:
-                            diff_key = "hard" if self.is_bot_mode else self.difficulty_keys[self.selected_index]
-                            self.start_game(diff_key, is_bot=self.is_bot_mode)
-                        elif event.key == pygame.K_m:
-                            self.exit_to_menu()
-
+            elif event.type == pygame.KEYDOWN:
+                if self.state == STATE_MENU:
+                    self._handle_menu_key(event.key)
+                elif self.state == STATE_GAME_OVER:
+                    self._handle_gameover_key(event)
                 else:
-                    if event.key == pygame.K_SPACE:
-                        self.toggle_pause()
-                    elif event.key == pygame.K_ESCAPE or (self.paused and event.key == pygame.K_m):
-                        self.exit_to_menu()
-                    elif not self.paused and not self.is_bot_mode and can_change_direction and event.key in KEY_DIRECTIONS:
-                        if self.snake.change_direction(KEY_DIRECTIONS[event.key]):
-                            can_change_direction = False
+                    can_turn = self._handle_playing_key(event.key, can_turn)
         return True
 
+    def _handle_menu_key(self, key):
+        total = len(self.difficulty_keys) + 1
+        if key in (pygame.K_UP, pygame.K_w):
+            self.selected_index = (self.selected_index - 1) % total
+            self.sounds.play("select")
+        elif key in (pygame.K_DOWN, pygame.K_s):
+            self.selected_index = (self.selected_index + 1) % total
+            self.sounds.play("select")
+        elif key in (pygame.K_RETURN, pygame.K_SPACE):
+            if self.selected_index < len(self.difficulty_keys):
+                self.start_game(self.difficulty_keys[self.selected_index], is_bot=False)
+            else:
+                self.start_game("hard", is_bot=True)
+        elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
+            idx = key - pygame.K_1
+            self.selected_index = idx
+            self.start_game(self.difficulty_keys[idx], is_bot=False)
+        elif key == pygame.K_4:
+            self.selected_index = 3
+            self.start_game("hard", is_bot=True)
+
+    def _handle_gameover_key(self, event):
+        if self.score > 0 and not self.score_saved and not self.is_bot_mode:
+            if event.key == pygame.K_RETURN:
+                self.db.add_record(self.player_name, self.score, self.current_diff["name"])
+                self.score_saved = True
+                self.refresh_leaderboard()
+                self.sounds.play("bonus")
+            elif event.key == pygame.K_ESCAPE:
+                self.score_saved = True
+            elif event.key == pygame.K_BACKSPACE:
+                self.player_name = self.player_name[:-1]
+            elif len(self.player_name) < 15 and event.unicode.isprintable() and event.unicode != " ":
+                self.player_name += event.unicode
+        else:
+            if event.key == pygame.K_r:
+                diff_key = "hard" if self.is_bot_mode else self.difficulty_keys[self.selected_index]
+                self.start_game(diff_key, is_bot=self.is_bot_mode)
+            elif event.key == pygame.K_m:
+                self.exit_to_menu()
+
+    def _handle_playing_key(self, key, can_turn):
+        if key == pygame.K_SPACE:
+            self.toggle_pause()
+        elif key == pygame.K_ESCAPE or (self.state == STATE_PAUSED and key == pygame.K_m):
+            self.exit_to_menu()
+        elif self.state == STATE_PLAYING and not self.is_bot_mode and can_turn and key in KEY_DIRECTIONS:
+            if self.snake.change_direction(KEY_DIRECTIONS[key]):
+                return False
+        return can_turn
+
+    # --- Обновление и отрисовка ---
+
     def update(self):
-        if self.in_menu or self.game_over or self.paused:
+        if self.state != STATE_PLAYING:
             return
 
         if self.is_bot_mode:
@@ -175,7 +190,7 @@ class Game:
 
         if not self.snake.move(self.obstacles.cells):
             self.sounds.play("crash")
-            self.game_over = True
+            self.state = STATE_GAME_OVER
             return
 
         if self.snake.head == self.food.position:
@@ -197,7 +212,7 @@ class Game:
         self.screen.fill(THEMES[self.theme]["bg"])
         self.ui.draw_grid(self.theme)
 
-        if self.in_menu:
+        if self.state == STATE_MENU:
             self.ui.draw_menu(self.difficulty_keys, self.selected_index, self.top_scores, self.theme)
         else:
             self.obstacles.draw(self.screen, self.assets)
@@ -209,11 +224,11 @@ class Game:
             self.ui.draw_hud(
                 self.score, self.high_score, diff_label,
                 self.current_diff["score_multiplier"], self.get_current_fps(),
-                self.theme, can_toggle=self.paused
+                self.theme, can_toggle=(self.state == STATE_PAUSED)
             )
-            if self.paused:
+            if self.state == STATE_PAUSED:
                 self.ui.draw_pause(self.theme)
-            elif self.game_over:
+            elif self.state == STATE_GAME_OVER:
                 self.ui.draw_game_over(
                     self.score, self.high_score, self.player_name,
                     self.score_saved, self.theme, is_bot=self.is_bot_mode
@@ -227,12 +242,11 @@ class Game:
             running = self.handle_events()
             self.update()
             self.draw()
-            self.clock.tick(15 if self.in_menu else self.get_current_fps())
+            self.clock.tick(15 if self.state == STATE_MENU else self.get_current_fps())
 
         self.db.close()
         pygame.quit()
         sys.exit()
-
 
 if __name__ == "__main__":
     Game().run()
